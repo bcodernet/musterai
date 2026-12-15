@@ -16,12 +16,15 @@ if [[ $# -ge 1 && -n "$1" ]]; then
   FILE="$(muster_state_file "$TEAM")"
   [[ -f "$FILE" ]] || muster_die "no active team named '$TEAM' ($FILE not found). Run 'muster teams' with no name to list them all."
 
+  BACKEND="$(muster_team_backend "$FILE")"
   echo "team:      $(jq -r '.team_name' "$FILE")"
-  echo "workspace: $(jq -r '.workspace_id' "$FILE")"
+  echo "backend:   $([[ "$BACKEND" == "app" ]] && echo "Herdr.app" || echo "herdr")"
+  echo "$([[ "$BACKEND" == "app" ]] && echo "space:    " || echo "workspace:") $(jq -r '.workspace_id' "$FILE")"
   echo "project:   $(jq -r '.project_dir' "$FILE")"
   echo "created:   $(jq -r '.created_at' "$FILE")"
   echo
-  printf '%-28s %-28s %-8s %-8s %s\n' "NAME" "ROLE" "TAB" "PANE" "WORKTREE"
+  # Under the app backend, pane_id holds the agent's hc terminal address.
+  printf '%-28s %-28s %-8s %-8s %s\n' "NAME" "ROLE" "TAB" "$([[ "$BACKEND" == "app" ]] && echo TERMINAL || echo PANE)" "WORKTREE"
   jq -r '.agents[] | [.name, .role, .tab_id, .pane_id, (.worktree_path // "")] | @tsv' "$FILE" |
     while IFS=$'\t' read -r name role tab pane wt; do
       printf '%-28s %-28s %-8s %-8s %s\n' "$name" "$role" "$tab" "$pane" "${wt:--}"
@@ -38,26 +41,43 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
   exit 0
 fi
 
-# Cross-check each team's herdr workspace still actually exists — the state
-# file can go stale if a workspace got closed some other way (e.g. by hand
-# in herdr) instead of via `stop-team`.
-LIVE_IDS="$(herdr workspace list 2>/dev/null | jq -r '.result.workspaces[].workspace_id' || true)"
+# Cross-check each team still actually exists — the state file can go stale
+# if a workspace got closed some other way (e.g. by hand in herdr) instead of
+# via `stop-team`. Classic teams are checked by workspace; app teams by
+# whether any of their agents is still a live hc terminal (which works even
+# with the Herdr window closed). Each backend is only asked if some team
+# actually uses it.
+LIVE_IDS=""
+APP_LIVE_NAMES=""
+if jq -e 'select((.backend // "herdr") == "herdr")' "${FILES[@]}" >/dev/null 2>&1; then
+  LIVE_IDS="$(herdr workspace list 2>/dev/null | jq -r '.result.workspaces[].workspace_id' 2>/dev/null || true)"
+fi
+if jq -e 'select(.backend == "app")' "${FILES[@]}" >/dev/null 2>&1; then
+  APP_LIVE_NAMES="$(hc ls --json 2>/dev/null | jq -r '.terminals[] | select(.state == "live") | .name // empty' 2>/dev/null || true)"
+fi
 
-printf '%-24s %-10s %-6s %-6s %-21s %s\n' "TEAM" "WORKSPACE" "STATUS" "AGENTS" "CREATED" "PROJECT"
+printf '%-24s %-9s %-36s %-6s %-6s %-21s %s\n' "TEAM" "BACKEND" "WORKSPACE" "STATUS" "AGENTS" "CREATED" "PROJECT"
 STALE_COUNT=0
 for f in "${FILES[@]}"; do
   team=$(jq -r '.team_name' "$f")
+  backend=$(muster_team_backend "$f")
   ws=$(jq -r '.workspace_id' "$f")
   created=$(jq -r '.created_at' "$f")
   project=$(jq -r '.project_dir' "$f")
   count=$(jq '.agents | length' "$f")
   status="stale"
-  grep -qx "$ws" <<<"$LIVE_IDS" && status="live"
+  if [[ "$backend" == "app" ]]; then
+    while IFS= read -r name; do
+      grep -qx "$name" <<<"$APP_LIVE_NAMES" && status="live" && break
+    done < <(jq -r '.agents[].name' "$f")
+  else
+    grep -qx "$ws" <<<"$LIVE_IDS" && status="live"
+  fi
   [[ "$status" == "stale" ]] && STALE_COUNT=$((STALE_COUNT + 1))
-  printf '%-24s %-10s %-6s %-6s %-21s %s\n' "$team" "$ws" "$status" "$count" "$created" "$project"
+  printf '%-24s %-9s %-36s %-6s %-6s %-21s %s\n' "$team" "$([[ "$backend" == "app" ]] && echo app || echo herdr)" "$ws" "$status" "$count" "$created" "$project"
 done
 
 if [[ $STALE_COUNT -gt 0 ]]; then
   echo
-  echo "note: $STALE_COUNT team(s) marked stale — their herdr workspace is gone but MusterAI still has state for them (e.g. it was closed by hand instead of via stop-team). 'muster stop-team <name> --force' clears the leftover state/worktrees." >&2
+  echo "note: $STALE_COUNT team(s) marked stale — their herdr workspace / Herdr.app agents are gone but MusterAI still has state for them (e.g. closed by hand instead of via stop-team). 'muster stop-team <name> --force' clears the leftover state/worktrees." >&2
 fi
