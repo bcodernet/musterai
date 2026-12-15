@@ -128,8 +128,8 @@ file.
 ## Team presets
 
 `teams/*.yaml` — `planner-builder-tester`, `databricks-app-team`,
-`data-pipeline-team`, `full-stack-team`, `biblestrength-team`,
-`recipecollector-team`. `just team <name>` also accepts an ad hoc
+`data-pipeline-team`, `full-stack-team`, `react-native-app-team`,
+`flask-app-team`. `just team <name>` also accepts an ad hoc
 comma-separated role list instead of a preset name (repeat a role for more
 than one instance): `just team builder,builder,tester-reviewer`.
 
