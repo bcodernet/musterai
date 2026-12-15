@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # install.sh — one-time MusterAI setup for this machine.
 #
-#   1. Checks required dependencies are installed (claude, herdr, just, yq, jq, git).
+#   1. Checks required dependencies are installed (claude, just, yq, jq, git, and
+#      at least one herdr front end: classic `herdr`, or Herdr.app's `hc` + `herdr-app`).
 #   2. Symlinks agents/*.md into ~/.claude/agents/ so every role is discoverable
 #      by `claude --agent <role>` from any project on this machine.
 #   3. Adds a `muster` shell function to your shell rc file, so `muster team ...`
@@ -15,7 +16,7 @@ MUSTER_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "== checking dependencies =="
 MISSING=()
-for cmd in claude herdr just yq jq git; do
+for cmd in claude just yq jq git; do
   if command -v "$cmd" >/dev/null 2>&1; then
     printf '  ok   %s (%s)\n' "$cmd" "$(command -v "$cmd")"
   else
@@ -23,11 +24,27 @@ for cmd in claude herdr just yq jq git; do
     MISSING+=("$cmd")
   fi
 done
+# Either herdr front end will do — MusterAI drives whichever you run it from.
+HAVE_HERDR=""
+for cmd in herdr hc herdr-app; do
+  if command -v "$cmd" >/dev/null 2>&1; then
+    printf '  ok   %s (%s)\n' "$cmd" "$(command -v "$cmd")"
+    [[ "$cmd" != "herdr-app" ]] && HAVE_HERDR=1
+  else
+    printf '  --   %s (not found)\n' "$cmd"
+  fi
+done
+if [[ -z "$HAVE_HERDR" ]]; then
+  printf '  MISSING  herdr (classic) or Herdr.app (hc)\n'
+  MISSING+=("herdr")
+elif command -v hc >/dev/null 2>&1 && ! command -v herdr-app >/dev/null 2>&1; then
+  echo "  note: hc found but not herdr-app — the Herdr.app backend needs both"
+fi
 if [[ ${#MISSING[@]} -gt 0 ]]; then
   echo
   echo "Missing: ${MISSING[*]}"
   echo "  claude : https://claude.com/claude-code (or your work install method)"
-  echo "  herdr  : curl -fsSL https://herdr.dev/install.sh | sh"
+  echo "  herdr  : curl -fsSL https://herdr.dev/install.sh | sh   (or the desktop app: brew install --cask herdr-app)"
   echo "  just   : brew install just   (or: apt install just / cargo install just)"
   echo "  yq     : brew install yq     (or: apt install yq)"
   echo "  jq     : brew install jq     (or: apt install jq)"

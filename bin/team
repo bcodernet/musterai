@@ -21,6 +21,10 @@
 # splits (alternating right/down) so the grid stays roughly balanced; a team
 # bigger than that overflows into additional tabs in the same workspace.
 #
+# Under Herdr.app (see muster_backend in lib.sh) the team is an app space
+# instead: each agent is started with `hc run` and the app adopts it into the
+# tab as a named pane, arranging the panes itself.
+#
 # Run from inside the target project's git repo.
 set -euo pipefail
 
@@ -80,6 +84,9 @@ done
 
 PROJECT_DIR="$(pwd)"
 muster_require_git_repo "$PROJECT_DIR"
+BACKEND="$(muster_backend)" || exit 1
+[[ "$BACKEND" == "app" && -z "$DRY_RUN" ]] && muster_require_app_window
+muster_warn_if_untrusted "$PROJECT_DIR"
 
 # Instance names, prefixed with the team name (bash 3.2 has no associative
 # arrays, hence the nested-loop count). herdr requires agent names to be
@@ -130,7 +137,7 @@ pane_cwd_for() {
 }
 
 TOTAL=${#ROLES[@]}
-echo "spinning up team '$TEAM_NAME': ${ROLES[*]} (${TOTAL} agent$([[ $TOTAL -ne 1 ]] && echo s))" >&2
+echo "spinning up team '$TEAM_NAME' ($([[ "$BACKEND" == "app" ]] && echo Herdr.app || echo herdr)): ${ROLES[*]} (${TOTAL} agent$([[ $TOTAL -ne 1 ]] && echo s))" >&2
 
 WORKSPACE_ID=""
 idx=0
@@ -156,6 +163,40 @@ while [[ $idx -lt $TOTAL ]]; do
   batch_num=$((idx / MAX_PANES_PER_TAB + 1))
   label="$TEAM_NAME"
   [[ $batch_num -gt 1 ]] && label="$TEAM_NAME ($batch_num)"
+
+  if [[ "$BACKEND" == "app" ]]; then
+    # One app space per team, one tab per batch; the app arranges the
+    # adopted panes itself, so there's no split grid to build here.
+    if [[ -n "$DRY_RUN" ]]; then
+      if [[ -z "$WORKSPACE_ID" ]]; then
+        muster_log "[dry-run] would run: herdr-app do space.new --name '$label' --folder $(pane_cwd_for "$first_gi") --tab '$label' --focus true"
+        WORKSPACE_ID="dry-run-space"
+      else
+        muster_log "[dry-run] would run: herdr-app do tab.new --space $WORKSPACE_ID --name '$label' --folder $(pane_cwd_for "$first_gi")"
+      fi
+      TAB_ID="dry-run-tab-${batch_num}"
+      SHELL_TERMINAL=""
+    elif [[ -z "$WORKSPACE_ID" ]]; then
+      IDS=$(muster_app_new_space "$label" "$(pane_cwd_for "$first_gi")" true) ||
+        muster_die "couldn't create a Herdr.app space for '$label'"
+      read -r WORKSPACE_ID TAB_ID SHELL_TERMINAL <<<"$IDS"
+    else
+      IDS=$(muster_app_new_tab "$WORKSPACE_ID" "$label" "$(pane_cwd_for "$first_gi")") ||
+        muster_die "couldn't create a Herdr.app tab for '$label'"
+      read -r _ TAB_ID SHELL_TERMINAL <<<"$IDS"
+    fi
+
+    for ((k = 0; k < batch; k++)); do
+      gi=$((idx + k))
+      muster_launch_agent "$TEAM_NAME" "$PROJECT_DIR" "$WORKSPACE_ID" "$TAB_ID" "" \
+        "${ROLES[$gi]}" "${NAMES[$gi]}" "${WORKTREE_PATHS[$gi]}" "${BRANCHES[$gi]}" "" "$DRY_RUN_FLAG" "$(pane_cwd_for "$gi")"
+      echo "  + ${NAMES[$gi]} (${ROLES[$gi]})" >&2
+    done
+    [[ -n "$SHELL_TERMINAL" ]] && muster_app_close_shell "$WORKSPACE_ID" "$TAB_ID" "$SHELL_TERMINAL" "$batch"
+
+    idx=$((idx + batch))
+    continue
+  fi
 
   # --dry-run has zero lasting effect, herdr included: no real workspace, no
   # real panes. A dry-run and a later real run sharing a team/instance name
@@ -209,7 +250,7 @@ while [[ $idx -lt $TOTAL ]]; do
   for ((k = 0; k < batch; k++)); do
     gi=$((idx + k))
     muster_launch_agent "$TEAM_NAME" "$PROJECT_DIR" "$WORKSPACE_ID" "$TAB_ID" "${PANE_FOR[$k]}" \
-      "${ROLES[$gi]}" "${NAMES[$gi]}" "${WORKTREE_PATHS[$gi]}" "${BRANCHES[$gi]}" "" "$DRY_RUN_FLAG"
+      "${ROLES[$gi]}" "${NAMES[$gi]}" "${WORKTREE_PATHS[$gi]}" "${BRANCHES[$gi]}" "" "$DRY_RUN_FLAG" "$(pane_cwd_for "$gi")"
     echo "  + ${NAMES[$gi]} (${ROLES[$gi]})" >&2
   done
 
@@ -217,7 +258,7 @@ while [[ $idx -lt $TOTAL ]]; do
 done
 
 if [[ -n "$DRY_RUN" ]]; then
-  echo "[dry-run] nothing was actually created — no herdr workspace, no state file" >&2
+  echo "[dry-run] nothing was actually created — no herdr workspace/app space, no state file" >&2
 else
   echo "team '$TEAM_NAME' is up (workspace $WORKSPACE_ID) — $(muster_state_file "$TEAM_NAME")" >&2
   echo "stop with: just stop-team $TEAM_NAME" >&2

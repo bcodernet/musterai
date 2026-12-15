@@ -51,6 +51,8 @@ creating a real git worktree, so it's the safe way to try something new.
    herdr pane zoom <pane-id>                  # punch one pane to full-tab size
    herdr pane zoom --toggle --current         # zoom the pane you're in, then
                                                # run it again to un-zoom
+   # In Herdr.app the same is: hc ls / hc read --lines 100 <name>, and the
+   # window's own zoom.
 
 7. Direct the team (what the orchestrator role does on your behalf) —
    agent names include the team-name prefix (see #4), and --until takes a
@@ -58,6 +60,7 @@ creating a real git worktree, so it's the safe way to try something new.
    herdr agent prompt my-pair-react-developer "start on the login form" --wait
    herdr agent prompt my-pair-tester-reviewer "review the react-developer worktree" \
      --wait --until idle --until done --until blocked
+   # In Herdr.app: hc send --wait my-pair-react-developer "start on the login form"
 
 8. Tear down when you're done
    muster stop-team my-feature                # closes the workspace, removes
@@ -67,7 +70,7 @@ creating a real git worktree, so it's the safe way to try something new.
 
 A good first exercise: from inside a real project,
    muster team planner-builder-tester practice-1 --dry-run
-read the output (it shows the exact herdr + claude commands it would run),
+read the output (it shows the exact herdr/hc + claude commands it would run),
 then drop --dry-run and run it for real. `muster teams` afterward shows your
 new team; `muster stop-team practice-1` cleans it up when you're done.
 EOF

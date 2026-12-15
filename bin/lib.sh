@@ -55,6 +55,113 @@ muster_agent_name() {
   echo "${hash}-${suffix:0:$budget}"
 }
 
+# muster_backend
+# Which herdr front end to drive: "herdr" (classic TUI, `herdr` CLI) or "app"
+# (Herdr.app, whose terminals live in herdr-core and are driven with `hc` and
+# `herdr-app`). The two share no state — a classic workspace never shows up in
+# the app or vice versa — so this follows where `muster` is being run from:
+#   1. MUSTER_BACKEND=herdr|app, if set.
+#   2. Inside a classic herdr pane ($HERDR_PANE_ID) → herdr. Checked before
+#      the app, since classic herdr running inside an app terminal has both
+#      set, and the inner one is where you're actually typing.
+#   3. Inside an app terminal ($HC_TERMINAL_ID) → app.
+#   4. A plain terminal → whichever server is running; refuse to guess if
+#      both are.
+# Exits non-zero (with a message) instead of guessing, so callers should
+# assign it as `BACKEND="$(muster_backend)" || exit 1`.
+muster_backend() {
+  if [[ -n "${MUSTER_BACKEND:-}" ]]; then
+    case "$MUSTER_BACKEND" in
+      herdr | app) echo "$MUSTER_BACKEND"; return ;;
+      *) muster_die "MUSTER_BACKEND must be 'herdr' or 'app', not '$MUSTER_BACKEND'" ;;
+    esac
+  fi
+  if [[ -n "${HERDR_PANE_ID:-}" ]]; then echo herdr; return; fi
+  if [[ -n "${HC_TERMINAL_ID:-}" ]]; then echo app; return; fi
+
+  local herdr_up="" app_up=""
+  command -v herdr >/dev/null 2>&1 &&
+    herdr status server --json 2>/dev/null | jq -e '.running' >/dev/null 2>&1 && herdr_up=1
+  command -v hc >/dev/null 2>&1 && hc server status >/dev/null 2>&1 && app_up=1
+
+  if [[ -n "$herdr_up" && -n "$app_up" ]]; then
+    muster_die "both a classic herdr server and Herdr.app (herdr-core) are running, and this isn't a pane of either — set MUSTER_BACKEND=herdr or MUSTER_BACKEND=app to pick one."
+  fi
+  if [[ -n "$herdr_up" ]]; then echo herdr; return; fi
+  if [[ -n "$app_up" ]]; then echo app; return; fi
+  muster_die "no herdr running — start classic herdr (\`herdr\`) or open Herdr.app first."
+}
+
+# muster_team_backend <state_file>
+# The backend a team was started under. Teams belong to one backend for life,
+# so stop-team/teams act through this, not the caller's own environment.
+# State files from before the app backend existed have no field: classic.
+muster_team_backend() {
+  jq -r '.backend // "herdr"' "$1"
+}
+
+# The app backend lays panes out through the Herdr window, so it has to be
+# open — `hc` alone would start agents nobody can see.
+muster_require_app_window() {
+  herdr-app status 2>/dev/null | jq -e '.space' >/dev/null 2>&1 ||
+    muster_die "Herdr.app's window isn't open — open Herdr.app first (or set MUSTER_BACKEND=herdr to use classic herdr)."
+}
+
+# muster_app_new_space <name> <folder> <focus:true|false>
+# muster_app_new_tab <space_id> <name> <folder>
+# Create an app space/tab and print `<space_id> <tab_id> <shell_terminal>`.
+# The app always opens a shell in a new space/tab; agents are started
+# separately with `hc run` (so they get names, a real --cwd, and hc's managed
+# launch), and muster_app_close_shell removes that shell once they're in.
+muster_app_new_space() {
+  herdr-app do space.new --name "$1" --folder "$2" --tab "$1" --focus "$3" |
+    jq -r '"\(.space) \(.tab) \(.terminal)"'
+}
+
+muster_app_new_tab() {
+  herdr-app do tab.new --space "$1" --name "$2" --folder "$3" --focus false |
+    jq -r '"\(.space) \(.tab) \(.terminal)"'
+}
+
+# muster_app_close_shell <space_id> <tab_id> <shell_terminal> <expected_agents>
+# Closes the placeholder shell pane once the tab's agents have been adopted
+# into it. Closing it any earlier could leave the tab empty, so wait (briefly)
+# until the app shows the agents' terminals in the tab first.
+muster_app_close_shell() {
+  local space="$1" tab="$2" shell="$3" expected="$4"
+  local attempt=1 tab_json count pane
+  while true; do
+    tab_json=$(herdr-app ls | jq --arg sp "$space" --arg tb "$tab" \
+      '.spaces[] | select(.id == $sp) | .tabs[] | select(.id == $tb)')
+    count=$(jq --arg sh "$shell" '[.terminals[] | select(.terminal != $sh)] | length' <<<"$tab_json")
+    [[ "$count" -ge "$expected" || $attempt -ge 20 ]] && break
+    sleep 0.25
+    attempt=$((attempt + 1))
+  done
+  if [[ "$count" -lt "$expected" ]]; then
+    muster_log "only $count of $expected agents showed up in the tab yet — leaving its shell pane open"
+    return 0
+  fi
+  pane=$(jq -r --arg sh "$shell" '.terminals[] | select(.terminal == $sh) | .pane' <<<"$tab_json")
+  [[ -n "$pane" ]] && herdr-app do pane.close --pane "$pane" >/dev/null
+}
+
+# muster_warn_if_untrusted <project_dir>
+# claude stops at a "trust this folder?" dialog in a folder it hasn't been
+# told to trust, and an agent stuck there never starts (or, in the app
+# backend, never settles for `hc wait`). Worktrees inherit trust from their
+# main repo, so only the project itself matters. Read-only: it just says so
+# rather than editing ~/.claude.json behind running claude processes.
+muster_warn_if_untrusted() {
+  local project_dir="$1" config="$HOME/.claude.json"
+  [[ -f "$config" ]] || return 0
+  if ! jq -e --arg dir "$project_dir" '
+        [.projects // {} | to_entries[] | select(.value.hasTrustDialogAccepted == true) | .key]
+        | any(. as $k | $dir == $k or ($dir | startswith($k + "/")))' "$config" >/dev/null 2>&1; then
+    muster_log "warning: claude hasn't been told to trust $project_dir yet — every agent will stop at its trust dialog until you accept it in each pane. Run \`claude\` here once and accept it to avoid that."
+  fi
+}
+
 muster_require_role() {
   local role="$1"
   [[ -f "$MUSTER_HOME/agents/${role}.md" ]] || {
@@ -134,23 +241,55 @@ muster_create_worktree() {
   git -C "$project_dir" worktree add -q -b "$branch" "$path" HEAD
 }
 
-# muster_launch_agent <team> <project_dir> <workspace_id> <tab_id> <pane_id> <role> <name> <worktree_path> <branch> <model_override> <dry_run:0|1>
+# muster_launch_agent <team> <project_dir> <workspace_id> <tab_id> <pane_id> <role> <name> <worktree_path> <branch> <model_override> <dry_run:0|1> <agent_cwd>
 # Resolves the role's model/permission-mode/allowed-tools, starts claude in an
 # already-placed pane (or logs what it would run, under --dry-run), and records
 # the agent in team state. Placement (which workspace/tab/pane, worktree setup)
 # is the caller's job — spawn-agent and team each place panes differently.
+#
+# Uses the caller's $BACKEND. Under "app" there's no pane to start claude in:
+# workspace_id/tab_id are the app space/tab, pane_id is ignored, and the agent
+# is started with `hc run` in <agent_cwd>, labelled so the app adopts it into
+# that tab as a pane named after the agent.
 muster_launch_agent() {
   local team="$1" project_dir="$2" workspace_id="$3" tab_id="$4" pane_id="$5"
-  local role="$6" name="$7" worktree_path="$8" branch="$9" model_override="${10}" dry_run="${11}"
+  local role="$6" name="$7" worktree_path="$8" branch="$9" model_override="${10}" dry_run="${11}" agent_cwd="${12}"
 
   local model permission_mode allowed_tools
   model="${model_override:-$(muster_role_field "$role" model sonnet)}"
   permission_mode="$(muster_role_field "$role" permission-mode "")"
   allowed_tools="$(muster_role_field "$role" allowed-tools "")"
 
+  # Under the app backend, a role allowed to drive herdr (orchestrator) drives
+  # hc instead, and gets the app variant of its instructions appended.
+  local app_prompt="$MUSTER_HOME/prompts/${role}.app.md"
+  if [[ "$BACKEND" == "app" ]]; then
+    allowed_tools="$(sed 's/Bash(herdr \*)/Bash(hc *)/g' <<<"$allowed_tools")"
+  fi
+
   local claude_args=(--agent "$role" --model "$model")
   [[ -n "$permission_mode" ]] && claude_args+=(--permission-mode "$permission_mode")
   [[ -n "$allowed_tools" ]] && claude_args+=(--allowed-tools "$allowed_tools")
+  [[ "$BACKEND" == "app" && -f "$app_prompt" ]] && claude_args+=(--append-system-prompt-file "$app_prompt")
+
+  if [[ "$BACKEND" == "app" ]]; then
+    # --no-parent: hc otherwise ends an agent along with the terminal it was
+    # started from — i.e. the whole team would die with the shell that ran
+    # `muster`.
+    local hc_args=(run --bg --json --no-parent --name "$name" --cwd "$agent_cwd"
+      --label "herdr.space=$workspace_id" --label "herdr.tab=$tab_id" --label "muster.team=$team")
+    if [[ "$dry_run" == "1" ]]; then
+      muster_log "[dry-run] would run: hc ${hc_args[*]} -- claude ${claude_args[*]}"
+      return 0
+    fi
+    muster_log "starting claude --agent $role ($model) as $name"
+    local result
+    result=$(hc "${hc_args[@]}" -- claude "${claude_args[@]}" 2>&1) ||
+      muster_die "failed to start claude as $name: $result"
+    pane_id="$(jq -r '.address' <<<"$result")"
+    muster_record_agent "$team" "$project_dir" "$workspace_id" "$name" "$role" "$tab_id" "$pane_id" "$worktree_path" "$branch"
+    return 0
+  fi
 
   if [[ "$dry_run" == "1" ]]; then
     muster_log "[dry-run] would run: herdr agent start '$name' --kind claude --pane '$pane_id' -- ${claude_args[*]}"
@@ -194,14 +333,16 @@ muster_launch_agent() {
 }
 
 # muster_record_agent <team> <project_dir> <workspace_id> <name> <role> <tab_id> <pane_id> <worktree_path> <branch>
+# Under the app backend, workspace_id/tab_id are the app space/tab and pane_id
+# is the agent's hc terminal address (e.g. t7) — what stop-team/teams need.
 muster_record_agent() {
   local team="$1" project_dir="$2" workspace_id="$3" name="$4" role="$5" tab_id="$6" pane_id="$7" worktree_path="$8" branch="$9"
   local file tmp
   file="$(muster_state_file "$team")"
   if [[ ! -f "$file" ]]; then
-    jq -n --arg team "$team" --arg ws "$workspace_id" --arg proj "$project_dir" \
+    jq -n --arg team "$team" --arg backend "$BACKEND" --arg ws "$workspace_id" --arg proj "$project_dir" \
           --arg ts "$(date -u +%FT%TZ)" \
-      '{team_name:$team, workspace_id:$ws, project_dir:$proj, created_at:$ts, agents: []}' >"$file"
+      '{team_name:$team, backend:$backend, workspace_id:$ws, project_dir:$proj, created_at:$ts, agents: []}' >"$file"
   fi
   tmp="$(mktemp)"
   jq --arg name "$name" --arg role "$role" --arg tab "$tab_id" --arg pane "$pane_id" \

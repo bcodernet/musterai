@@ -58,6 +58,35 @@ muster stop-team <team-name>        # close its herdr workspace, remove its work
   a worktree
   with uncommitted or unmerged work.
 
+## Classic herdr or the Herdr app
+
+MusterAI drives either herdr front end with the same commands — no flag.
+It follows **where you run `muster` from**:
+
+1. `MUSTER_BACKEND=herdr|app`, if you set it.
+2. Inside a classic herdr pane → classic herdr.
+3. Inside a terminal in **Herdr.app** → the app.
+4. A plain terminal (Terminal.app, iTerm, …) → whichever one is running. If
+   both are, it stops and asks you to set `MUSTER_BACKEND`.
+
+The two share no state (a classic workspace never shows up in the app, or
+vice versa), so under the app backend:
+
+- A team is an app **space**, not a herdr workspace. Each agent is started
+  with `hc run` (herdr-core's CLI) and the app adopts it into the space as a
+  pane named after the agent; the app arranges the panes itself (still at
+  most 6 per tab, overflowing into more tabs). Zoom with the app's own zoom
+  instead of `herdr pane zoom`.
+- The window has to be open — `muster` refuses to start a team you can't see.
+- `orchestrator` gets `Bash(hc *)` instead of `Bash(herdr *)`, plus
+  `prompts/orchestrator.app.md` appended to its instructions, which maps
+  every `herdr agent …` command it would use onto `hc` (`hc ls`,
+  `hc send --wait`, `hc read`, …). Same pull/poll model; teammates still get
+  no herdr/hc access.
+- Each team remembers its backend in its state file (`"backend": "app"`), so
+  `stop-team` and `teams` work on it from anywhere. `muster teams` shows a
+  BACKEND column; app teams count as live while any of their agents is.
+
 ## Roles
 
 | role | model | worktree | notes |
@@ -106,7 +135,12 @@ than one instance): `just team builder,builder,tester-reviewer`.
 
 ## Setup
 
-Requires `claude`, `herdr`, `just`, `yq`, `jq`, `git` on PATH.
+Requires `claude`, `just`, `yq`, `jq`, `git` on PATH, plus classic `herdr`
+and/or Herdr.app (its `hc` and `herdr-app` CLIs) — see above.
+
+Claude has to trust the project folder before agents can start in it
+(worktrees inherit that trust). If it doesn't yet, `muster` warns you: run
+`claude` in the project once and accept the trust dialog.
 
 ```
 just install
@@ -128,5 +162,5 @@ managed settings if a role doesn't behave as expected.
 `spawn-agent`/`team`/`stop-team` in `bin/` are plain bash and can be run
 without `just`/the `muster` wrapper if you want to script around them
 directly. All three accept `--dry-run` (prints what would happen, including
-the exact `herdr agent start` command, without launching a real `claude`
+the exact `herdr agent start` / `hc run` command, without launching a real `claude`
 process).

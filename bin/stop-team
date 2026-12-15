@@ -41,8 +41,22 @@ if [[ ${#DIRTY[@]} -gt 0 && -z "$FORCE" ]]; then
   [[ "$ans" =~ ^[Yy]$ ]] || muster_die "aborted — nothing removed. Commit/merge the work above, or re-run with --force."
 fi
 
-echo "closing herdr workspace $WORKSPACE_ID" >&2
-herdr workspace close "$WORKSPACE_ID" >/dev/null 2>&1 || echo "  (already closed, or not found)" >&2
+if [[ "$(muster_team_backend "$STATE_FILE")" == "app" ]]; then
+  echo "closing Herdr.app space $WORKSPACE_ID" >&2
+  # Closing the space ends its terminals. If that can't happen (window closed,
+  # space already gone), end the agents directly — hc doesn't need the window.
+  if ! herdr-app do space.close --id "$WORKSPACE_ID" --confirmed true >/dev/null 2>&1; then
+    echo "  (space not closed — window not open, or already gone; ending agents via hc)" >&2
+    # By name, not terminal address: names are unique among live terminals,
+    # while an address could in principle belong to something else by now.
+    while IFS= read -r name; do
+      [[ -n "$name" ]] && hc kill "$name" >/dev/null 2>&1 || true
+    done < <(jq -r '.agents[].name' "$STATE_FILE")
+  fi
+else
+  echo "closing herdr workspace $WORKSPACE_ID" >&2
+  herdr workspace close "$WORKSPACE_ID" >/dev/null 2>&1 || echo "  (already closed, or not found)" >&2
+fi
 
 while IFS=$'\t' read -r path branch; do
   [[ -z "$path" || "$path" == "null" ]] && continue

@@ -53,6 +53,9 @@ done
 muster_require_role "$ROLE"
 PROJECT_DIR="$(pwd)"
 muster_require_git_repo "$PROJECT_DIR"
+BACKEND="$(muster_backend)" || exit 1
+[[ "$BACKEND" == "app" && -z "$DRY_RUN" ]] && muster_require_app_window
+muster_warn_if_untrusted "$PROJECT_DIR"
 
 WORKTREE="$(muster_role_field "$ROLE" worktree false)"
 [[ -n "$NO_WORKTREE" ]] && WORKTREE="false"
@@ -72,13 +75,23 @@ if [[ "$WORKTREE" == "true" ]]; then
   AGENT_CWD="$WORKTREE_PATH"
 fi
 
+SHELL_TERMINAL=""
 if [[ -n "$DRY_RUN" ]]; then
   # --dry-run has zero lasting effect, herdr included: no real workspace,
   # no real pane. Placeholder IDs are just for the log lines below.
-  muster_log "[dry-run] would create herdr workspace (--cwd $AGENT_CWD --label $INSTANCE_NAME)"
+  if [[ "$BACKEND" == "app" ]]; then
+    muster_log "[dry-run] would run: herdr-app do space.new --name $INSTANCE_NAME --folder $AGENT_CWD --tab $INSTANCE_NAME --focus true"
+  else
+    muster_log "[dry-run] would create herdr workspace (--cwd $AGENT_CWD --label $INSTANCE_NAME)"
+  fi
   WORKSPACE_ID="dry-run-workspace"
   TAB_ID="dry-run-tab"
   PANE_ID="dry-run-pane"
+elif [[ "$BACKEND" == "app" ]]; then
+  IDS=$(muster_app_new_space "$INSTANCE_NAME" "$AGENT_CWD" true) ||
+    muster_die "couldn't create a Herdr.app space for '$INSTANCE_NAME'"
+  read -r WORKSPACE_ID TAB_ID SHELL_TERMINAL <<<"$IDS"
+  PANE_ID=""
 else
   RESULT_JSON=$(herdr workspace create --cwd "$AGENT_CWD" --label "$INSTANCE_NAME" --focus)
   WORKSPACE_ID=$(jq -r '.result.workspace.workspace_id' <<<"$RESULT_JSON")
@@ -89,7 +102,8 @@ fi
 DRY_RUN_FLAG=0
 [[ -n "$DRY_RUN" ]] && DRY_RUN_FLAG=1
 muster_launch_agent "$TEAM_NAME" "$PROJECT_DIR" "$WORKSPACE_ID" "$TAB_ID" "$PANE_ID" \
-  "$ROLE" "$INSTANCE_NAME" "$WORKTREE_PATH" "$BRANCH_NAME" "$MODEL_OVERRIDE" "$DRY_RUN_FLAG"
+  "$ROLE" "$INSTANCE_NAME" "$WORKTREE_PATH" "$BRANCH_NAME" "$MODEL_OVERRIDE" "$DRY_RUN_FLAG" "$AGENT_CWD"
+[[ -n "$SHELL_TERMINAL" ]] && muster_app_close_shell "$WORKSPACE_ID" "$TAB_ID" "$SHELL_TERMINAL" 1
 
 muster_log "$INSTANCE_NAME ($ROLE) is up — team '$TEAM_NAME', workspace $WORKSPACE_ID"
 echo "$WORKSPACE_ID"
