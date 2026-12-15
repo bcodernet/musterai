@@ -1,11 +1,11 @@
-name: recipecollector-team
-description: RecipeCollector (Python Flask + MySQL) feature team.
+name: react-native-app-team
+description: React Native + Firebase mobile app feature team.
 roles:
   - role: orchestrator
     count: 1
   - role: planner
     count: 1
-  - role: flask-developer
+  - role: react-native-developer
     count: 1
   - role: tester-reviewer
     count: 1
