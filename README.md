@@ -73,9 +73,10 @@ The two share no state (a classic workspace never shows up in the app, or
 vice versa), so under the app backend:
 
 - A team is an app **space**, not a herdr workspace. Each agent is started
-  with `hc run` (herdr-core's CLI) and the app adopts it into the space as a
-  pane named after the agent; the app arranges the panes itself (still at
-  most 6 per tab, overflowing into more tabs). Zoom with the app's own zoom
+  with `hc run` (herdr-core's CLI), the app adopts it into the space as a
+  pane named after the agent, and `team` then moves it into the same split
+  grid the classic backend builds (still at most 6 per tab, overflowing into
+  more tabs). Zoom with the app's own zoom
   instead of `herdr pane zoom`.
 - The window has to be open — `muster` refuses to start a team you can't see.
 - `orchestrator` gets `Bash(hc *)` instead of `Bash(herdr *)`, plus

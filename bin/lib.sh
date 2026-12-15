@@ -146,6 +146,58 @@ muster_app_close_shell() {
   [[ -n "$pane" ]] && herdr-app do pane.close --pane "$pane" >/dev/null
 }
 
+# muster_app_pane_of <space_id> <tab_id> <terminal>
+# Prints the pane the app shows <terminal> in, if any.
+muster_app_pane_of() {
+  herdr-app ls | jq -r --arg sp "$1" --arg tb "$2" --arg t "$3" \
+    '.spaces[] | select(.id == $sp) | .tabs[] | select(.id == $tb) | .terminals[] | select(.terminal == $t) | .pane'
+}
+
+# muster_app_wait_in_tab <space_id> <tab_id> <terminal> <in|out>
+# Waits (briefly) until the app shows <terminal> in the tab, or no longer
+# does. Adoption, park and keep all land asynchronously.
+muster_app_wait_in_tab() {
+  local space="$1" tab="$2" terminal="$3" want="$4" attempt shown
+  for ((attempt = 1; attempt <= 40; attempt++)); do
+    shown=$(herdr-app ls | jq --arg sp "$space" --arg tb "$tab" --arg t "$terminal" \
+      '[.spaces[] | select(.id == $sp) | .tabs[] | select(.id == $tb) | .terminals[] | select(.terminal == $t)] | length')
+    [[ "$want" == "in" && "$shown" -gt 0 ]] && return 0
+    [[ "$want" == "out" && "$shown" -eq 0 ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# muster_app_name_pane <pane_id> <name>
+# A freshly kept pane isn't renameable until its keep is applied, so retry.
+muster_app_name_pane() {
+  local pane="$1" name="$2" attempt
+  for ((attempt = 1; attempt <= 40; attempt++)); do
+    herdr-app do pane.rename --pane "$pane" --name "$name" >/dev/null 2>&1 && return 0
+    sleep 0.1
+  done
+  muster_log "couldn't name pane $pane '$name' — leaving it unnamed"
+}
+
+# muster_app_place_agent <space_id> <tab_id> <terminal> <target_terminal> <right|down> <name>
+# The app adopts a labelled terminal as a new column at the right of its tab,
+# so a team would end up as a row of ever-thinner columns. To tile it like the
+# classic backend instead, take the adopted terminal back out of the tab
+# (park) and give it a pane split <direction> off <target_terminal>'s pane
+# (keep places beside the focused pane).
+muster_app_place_agent() {
+  local space="$1" tab="$2" terminal="$3" target="$4" direction="$5" name="$6" pane
+  muster_app_wait_in_tab "$space" "$tab" "$terminal" in ||
+    muster_die "$name ($terminal) never showed up in its Herdr.app tab"
+  herdr-app do terminal.park --terminal "$terminal" >/dev/null
+  muster_app_wait_in_tab "$space" "$tab" "$terminal" out ||
+    muster_die "couldn't take $name ($terminal) out of its Herdr.app tab to place it"
+  herdr-app do pane.focus --terminal "$target" >/dev/null
+  pane=$(herdr-app do terminal.keep --terminal "$terminal" --place "$direction" | jq -r '.pane // empty')
+  [[ -n "$pane" ]] || muster_die "couldn't place $name ($terminal) $direction of $target in Herdr.app"
+  muster_app_name_pane "$pane" "$name"
+}
+
 # muster_warn_if_untrusted <project_dir>
 # claude stops at a "trust this folder?" dialog in a folder it hasn't been
 # told to trust, and an agent stuck there never starts (or, in the app
@@ -264,7 +316,8 @@ muster_create_worktree() {
 # Uses the caller's $BACKEND. Under "app" there's no pane to start claude in:
 # workspace_id/tab_id are the app space/tab, pane_id is ignored, and the agent
 # is started with `hc run` in <agent_cwd>, labelled so the app adopts it into
-# that tab as a pane named after the agent.
+# that tab as a pane named after the agent. Its terminal address is left in
+# $MUSTER_LAST_TERMINAL for the caller to arrange it.
 muster_launch_agent() {
   local team="$1" project_dir="$2" workspace_id="$3" tab_id="$4" pane_id="$5"
   local role="$6" name="$7" worktree_path="$8" branch="$9" model_override="${10}" dry_run="${11}" agent_cwd="${12}"
@@ -301,6 +354,7 @@ muster_launch_agent() {
     result=$(hc "${hc_args[@]}" -- claude "${claude_args[@]}" 2>&1) ||
       muster_die "failed to start claude as $name: $result"
     pane_id="$(jq -r '.address' <<<"$result")"
+    MUSTER_LAST_TERMINAL="$pane_id"
     muster_record_agent "$team" "$project_dir" "$workspace_id" "$name" "$role" "$tab_id" "$pane_id" "$worktree_path" "$branch"
     return 0
   fi

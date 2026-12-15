@@ -22,8 +22,8 @@
 # bigger than that overflows into additional tabs in the same workspace.
 #
 # Under Herdr.app (see muster_backend in lib.sh) the team is an app space
-# instead: each agent is started with `hc run` and the app adopts it into the
-# tab as a named pane, arranging the panes itself.
+# instead: each agent is started with `hc run`, adopted into the tab, and
+# then moved into the same split grid.
 #
 # Run from inside the target project's git repo.
 set -euo pipefail
@@ -204,8 +204,7 @@ while [[ $idx -lt $TOTAL ]]; do
   [[ $batch_num -gt 1 ]] && label="$TEAM_NAME ($batch_num)"
 
   if [[ "$BACKEND" == "app" ]]; then
-    # One app space per team, one tab per batch; the app arranges the
-    # adopted panes itself, so there's no split grid to build here.
+    # One app space per team, one tab per batch.
     if [[ -n "$DRY_RUN" ]]; then
       if [[ -z "$WORKSPACE_ID" ]]; then
         muster_log "[dry-run] would run: herdr-app do space.new --name '$label' --folder $(pane_cwd_for "$first_gi") --tab '$label' --focus true"
@@ -225,13 +224,37 @@ while [[ $idx -lt $TOTAL ]]; do
       read -r _ TAB_ID SHELL_TERMINAL <<<"$IDS"
     fi
 
+    # Same round-robin tiling as the classic backend below, but each agent is
+    # started first and then placed: the first one replaces the tab's shell,
+    # and every later one is split off an earlier agent's pane.
+    LEAVES=()
+    direction="right"
     for ((k = 0; k < batch; k++)); do
       gi=$((idx + k))
       muster_launch_agent "$TEAM_NAME" "$PROJECT_DIR" "$WORKSPACE_ID" "$TAB_ID" "" \
         "${ROLES[$gi]}" "${NAMES[$gi]}" "${WORKTREE_PATHS[$gi]}" "${BRANCHES[$gi]}" "" "$DRY_RUN_FLAG" "$(pane_cwd_for "$gi")"
+      terminal="${MUSTER_LAST_TERMINAL:-dry-run-terminal-$((gi + 1))}"
+      if [[ $k -eq 0 ]]; then
+        if [[ -n "$SHELL_TERMINAL" ]]; then
+          muster_app_close_shell "$WORKSPACE_ID" "$TAB_ID" "$SHELL_TERMINAL" 1
+          muster_app_name_pane "$(muster_app_pane_of "$WORKSPACE_ID" "$TAB_ID" "$terminal")" "${NAMES[$gi]}"
+        fi
+        LEAVES=("$terminal")
+        first_terminal="$terminal"
+      else
+        target="${LEAVES[0]}"
+        LEAVES=("${LEAVES[@]:1}")
+        if [[ -n "$DRY_RUN" ]]; then
+          muster_log "[dry-run] would place ${NAMES[$gi]} $direction of $target"
+        else
+          muster_app_place_agent "$WORKSPACE_ID" "$TAB_ID" "$terminal" "$target" "$direction" "${NAMES[$gi]}"
+        fi
+        LEAVES+=("$target" "$terminal")
+        [[ "$direction" == "right" ]] && direction="down" || direction="right"
+      fi
       echo "  + ${NAMES[$gi]} (${ROLES[$gi]})" >&2
     done
-    [[ -n "$SHELL_TERMINAL" ]] && muster_app_close_shell "$WORKSPACE_ID" "$TAB_ID" "$SHELL_TERMINAL" "$batch"
+    [[ -z "$DRY_RUN" ]] && herdr-app do pane.focus --terminal "$first_terminal" >/dev/null
 
     idx=$((idx + batch))
     continue
