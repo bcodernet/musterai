@@ -88,6 +88,12 @@ BACKEND="$(muster_backend)" || exit 1
 [[ "$BACKEND" == "app" && -z "$DRY_RUN" ]] && muster_require_app_window
 muster_warn_if_untrusted "$PROJECT_DIR"
 
+# Every team gets its own new workspace, so a state file already under this
+# name belongs to some other live team — recording into it would merge the two,
+# and the rollback below (which removes the state file) would orphan that team.
+[[ -z "$DRY_RUN" && -f "$(muster_state_file "$TEAM_NAME")" ]] &&
+  muster_die "team '$TEAM_NAME' is already up — stop it first (just stop-team $TEAM_NAME) or pick another team name"
+
 # Instance names, prefixed with the team name (bash 3.2 has no associative
 # arrays, hence the nested-loop count). herdr requires agent names to be
 # unique across the *whole* herdr session, not just within one workspace —
@@ -140,6 +146,38 @@ TOTAL=${#ROLES[@]}
 echo "spinning up team '$TEAM_NAME' ($([[ "$BACKEND" == "app" ]] && echo Herdr.app || echo herdr)): ${ROLES[*]} (${TOTAL} agent$([[ $TOTAL -ne 1 ]] && echo s))" >&2
 
 WORKSPACE_ID=""
+
+# If spin-up fails partway (an agent that won't start, a worktree collision,
+# Ctrl-C), undo everything this run created. Otherwise its worktrees and
+# branches outlive it with no state file for stop-team to find them by, and
+# the next team reusing these instance names trips over them.
+CREATED_WORKTREES=() # "<path>|<branch>", only the ones this run created
+TEAM_UP=""
+rollback() {
+  local rc=$? entry name
+  [[ -n "$TEAM_UP" || -n "$DRY_RUN" ]] && exit $rc
+  muster_log "team '$TEAM_NAME' didn't come up — rolling back what was created"
+  if [[ -n "$WORKSPACE_ID" ]]; then
+    if [[ "$BACKEND" == "app" ]]; then
+      # Same fallback as stop-team: if the space can't be closed, end the
+      # agents directly. Killing a name that never started is a no-op.
+      if ! herdr-app do space.close --id "$WORKSPACE_ID" --confirmed true >/dev/null 2>&1; then
+        for name in "${NAMES[@]}"; do hc kill "$name" >/dev/null 2>&1 || true; done
+      fi
+    else
+      herdr workspace close "$WORKSPACE_ID" >/dev/null 2>&1 || true
+    fi
+  fi
+  for entry in ${CREATED_WORKTREES[@]+"${CREATED_WORKTREES[@]}"}; do
+    muster_log "removing worktree ${entry%%|*}"
+    git -C "$PROJECT_DIR" worktree remove --force "${entry%%|*}" >/dev/null 2>&1 || rm -rf "${entry%%|*}"
+    git -C "$PROJECT_DIR" branch -D "${entry#*|}" >/dev/null 2>&1 || true
+  done
+  rm -f "$(muster_state_file "$TEAM_NAME")"
+  exit $rc
+}
+trap rollback EXIT
+
 idx=0
 while [[ $idx -lt $TOTAL ]]; do
   remaining=$((TOTAL - idx))
@@ -156,6 +194,7 @@ while [[ $idx -lt $TOTAL ]]; do
     else
       muster_log "creating git worktree for ${NAMES[$gi]} at $wt (branch ${BRANCHES[$gi]})"
       muster_create_worktree "$PROJECT_DIR" "$wt" "${BRANCHES[$gi]}"
+      CREATED_WORKTREES+=("$wt|${BRANCHES[$gi]}")
     fi
   done
 
@@ -256,6 +295,8 @@ while [[ $idx -lt $TOTAL ]]; do
 
   idx=$((idx + batch))
 done
+
+TEAM_UP=1
 
 if [[ -n "$DRY_RUN" ]]; then
   echo "[dry-run] nothing was actually created — no herdr workspace/app space, no state file" >&2

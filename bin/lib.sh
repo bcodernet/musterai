@@ -223,7 +223,21 @@ muster_worktree_path() {
 muster_create_worktree() {
   local project_dir="$1" path="$2" branch="$3"
 
-  [[ -e "$path" ]] && muster_die "worktree path already exists: $path (pick a different instance name, or clean it up first)"
+  # Same reasoning for the worktree itself: a team that died mid-spin-up
+  # (before its state file was written) leaves worktrees stop-team can't see.
+  # If it's still on our branch with no uncommitted changes and nothing
+  # unmerged, nothing is lost by replacing it.
+  if [[ -e "$path" ]]; then
+    if git -C "$project_dir" worktree list --porcelain | grep -qxF "worktree $path" &&
+       [[ "$(git -C "$path" branch --show-current 2>/dev/null)" == "$branch" ]] &&
+       [[ -z "$(git -C "$path" status --porcelain 2>/dev/null)" ]] &&
+       git -C "$project_dir" merge-base --is-ancestor "$branch" HEAD 2>/dev/null; then
+      muster_log "worktree $path already exists but is clean and fully merged (leftover from an earlier team) — replacing it"
+      git -C "$project_dir" worktree remove --force "$path"
+    else
+      muster_die "worktree path already exists: $path (it has uncommitted or unmerged work, or isn't a muster worktree for '$branch' — review it, then pick a different instance name or clean it up first)"
+    fi
+  fi
 
   if git -C "$project_dir" show-ref --verify --quiet "refs/heads/$branch"; then
     if git -C "$project_dir" worktree list --porcelain | grep -qx "branch refs/heads/$branch"; then
